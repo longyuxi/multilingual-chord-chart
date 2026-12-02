@@ -25,6 +25,15 @@ timed, text clean. Whether the English is good is a human judgement, not this do
 - Every non-empty segment carries exactly as many `|`-separated fields as `%%languages`
   declares, and no declared track is left empty in a segment where a sibling track has text.
   (Spec: `prompts/general_spec.md`.)
+- **A line sung in a latin language inside a Mandarin or Cantonese song** — a hook like
+  "So dangerous" in an otherwise Chinese lyric — is written the same way in every declared
+  track. Track 1 carries the words as sung, in their own script; track 2 respells them one
+  token per sung syllable (`So dan ger ous`), so "track 2 is what is sung" stays literally
+  true and the auditor's syllable arithmetic keeps working; track 3 repeats them, untranslated,
+  because the lyric was already English. Track 1 is *not* transliterated into Han characters,
+  and track 2 is *not* left empty: a blank field beside a filled sibling is an `empty-track`
+  error, and it would also zero that line's sung-syllable count. (`tab-pinyinizer-0qo.2`,
+  first applied in `songs/b_level_shark.ecb`.)
 
 ## 2. Metadata
 
