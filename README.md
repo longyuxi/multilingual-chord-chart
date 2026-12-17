@@ -39,11 +39,12 @@ Languages for the lyrics are specified by a parameter in the header of the ECB f
 
 - **Language toggles** — show/hide individual language rows per song
 - **Transposition** — semitone `−`/`+` control; *Transcribed* and *Actual* preset buttons (when `%%transpose` is set)
-- **YouTube embed** — appears below metadata when `%%youtube` is set
+- **YouTube embed** — appears below metadata when `%%youtube` is set, with a play/pause button in the top control bar
+- **Accompaniment track** — when `%%accompaniment` names a second, synchronized video, the control bar gains a *Song* / *Accompaniment* switch that loads the other video at the current playhead; timestamp links seek whichever one is selected
 - **Timestamp links** — an optional `@M:SS` marker before any lyric segment renders as a clickable `▶ M:SS` link that seeks the embedded video to that point without reloading it
 - **Show Source** — expandable raw ECB view with a copy button
 
-(Metadata configuration keys recognized by the web viewer: `title`, `artist`, `languages`, `transpose`, `youtube`)
+(Metadata configuration keys recognized by the web viewer: `title`, `artist`, `languages`, `transpose`, `youtube`, `accompaniment`)
 
 #### Timestamp markers
 
