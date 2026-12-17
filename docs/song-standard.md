@@ -43,6 +43,12 @@ Required: `%%title`, `%%artist`, `%%languages`, `%%youtube`, `%%transpose` (whic
 relative to *that video's* 0:00, and the timestamp pipeline refuses to time a song against any
 other audio (`docs/timestamp-pipeline.md`), so a file without it can never be timed.
 
+Optional: `%%accompaniment <video id>`. A second video of the same song — a backing or karaoke
+track — that the file's author asserts is synchronized with the `%%youtube` one. It is metadata
+for the viewer only: markers stay relative to `%%youtube`, and the viewer replays them unchanged
+against the accompaniment, which is why declaring one is an author's promise, not a check the
+auditor can make. `npm run audit-songs` ignores it.
+
 ## 3. Syllable match
 
 The translation has to fit the melody, which means it has to fit the syllable count line by

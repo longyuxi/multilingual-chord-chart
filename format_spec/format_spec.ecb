@@ -37,6 +37,17 @@
 % %%languages chinese, pinyin
 % A non-empty lyric segment should have as many languages as this parameter specifies.
 
+% A song points at the video it is timed against with %%youtube <video id>, where the id is
+% the bare YouTube id (e.g. %%youtube YdotejmYu2o), not a full URL. Every @-timestamp is
+% relative to that video's 0:00.
+% A song may additionally declare an accompaniment -- a backing track, karaoke track, or
+% otherwise instrumental version of the same song -- with %%accompaniment <video id>.
+% Declaring one is an assertion by the file's author that the accompaniment is synchronized
+% with the %%youtube video, because timestamps stay relative to %%youtube and are replayed
+% unchanged against the accompaniment: one @-marker means the same moment in both. A viewer
+% that offers a choice between the two only does so when both lines are present; a file
+% with no %%accompaniment simply plays its %%youtube video.
+
 % Additional configuration options may be set and will be saved as metadata for the downstream application.
 % For example, %%title, %%subtitle, %%artist, %%artist_subtitle
 
