@@ -1,9 +1,25 @@
-import React, { useEffect, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
 export type SeekRequest = {
   seconds: number;
   /** Bumped on every request so clicking the same timestamp twice still seeks. */
   nonce: number;
+  /**
+   * `false` positions the playhead without starting playback. Switching between
+   * a song and its accompaniment has to carry the position across without
+   * silently un-pausing a video the reader had paused.
+   */
+  autoplay?: boolean;
+};
+
+/** What the control bar drives the embed with (play/pause). */
+export type PlayerHandle = {
+  play(): void;
+  pause(): void;
+  /** Playhead position in seconds; 0 until the API is ready. */
+  getCurrentTime(): number;
+  /** Whether the embed is playing right now, as the embed itself reports it. */
+  isPlaying(): boolean;
 };
 
 type Props = {
@@ -15,15 +31,27 @@ type Props = {
    * what the production viewer does (tab-pinyinizer-ilg.9).
    */
   onTimeUpdate?: (seconds: number) => void;
+  /** Playback started or stopped, including from the embed's own controls. */
+  onPlayStateChange?: (playing: boolean) => void;
 };
 
 // Only the pieces of the IFrame API surface this component touches.
 type YtPlayer = {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  loadVideoById(videoId: string, startSeconds?: number): void;
+  cueVideoById(videoId: string, startSeconds?: number): void;
   playVideo(): void;
+  pauseVideo(): void;
   getCurrentTime(): number;
+  getPlayerState(): number;
   destroy(): void;
 };
+
+// YT.PlayerState values this component reacts to.
+const STATE_ENDED = 0;
+const STATE_PLAYING = 1;
+const STATE_PAUSED = 2;
+const STATE_CUED = 5;
 
 // Highlighting the line under the playhead only has to keep up with the eye,
 // so the poll is 4Hz against a local value rather than the API's own event
@@ -57,10 +85,9 @@ function loadIframeApi(): Promise<void> {
   return apiPromise;
 }
 
-function applySeek(player: YtPlayer | null, request: SeekRequest): void {
-  if (!player) return;
+function applySeek(player: YtPlayer, request: SeekRequest): void {
   player.seekTo(request.seconds, true);
-  player.playVideo();
+  if (request.autoplay !== false) player.playVideo();
 }
 
 /**
@@ -71,20 +98,80 @@ function applySeek(player: YtPlayer | null, request: SeekRequest): void {
  *
  * `playVideo()` is only ever called from a click handler, so the browser's
  * autoplay-with-sound policy is satisfied by that user gesture.
+ *
+ * One player serves every video the song declares (tab-pinyinizer-eun): a
+ * source switch is a `loadVideoById` on the existing player, not a remount, so
+ * the embed keeps the user activation it was created with and swapping between
+ * a song and its accompaniment does not flash an empty frame.
  */
-export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Props) {
+const YoutubePlayer = forwardRef<PlayerHandle, Props>(function YoutubePlayer(
+  { videoId, seekRequest, onTimeUpdate, onPlayStateChange },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YtPlayer | null>(null);
   const readyRef = useRef(false);
-  const pendingSeekRef = useRef<SeekRequest | null>(null);
-  // The poll interval is installed once, so it reads the current callback
-  // through a ref instead of the one captured by the render that created it.
+  // The video the player is currently carrying, so a position request can be
+  // told apart from a source switch by comparing it with the desired one.
+  const loadedRef = useRef<string | null>(null);
+  // The poll interval and the API's own callbacks are installed once, so they
+  // read the current props through refs instead of through the closure of the
+  // render that created them.
   const onTimeUpdateRef = useRef(onTimeUpdate);
+  const onPlayStateChangeRef = useRef(onPlayStateChange);
+  const targetRef = useRef<{ videoId: string; seekRequest: SeekRequest | null }>({ videoId, seekRequest });
   const pollEnabled = onTimeUpdate !== undefined;
 
+  useImperativeHandle(ref, () => ({
+    play() {
+      if (!readyRef.current) return;
+      playerRef.current?.playVideo();
+    },
+    pause() {
+      if (!readyRef.current) return;
+      playerRef.current?.pauseVideo();
+    },
+    getCurrentTime() {
+      const player = playerRef.current;
+      if (!readyRef.current || !player) return 0;
+      return player.getCurrentTime();
+    },
+    // Read from the player rather than from the reported state: a blocked
+    // autoplay never fires an event, so a stale UI state must not be able to
+    // make the play/pause button a no-op.
+    isPlaying() {
+      const player = playerRef.current;
+      if (!readyRef.current || !player) return false;
+      return player.getPlayerState() === STATE_PLAYING;
+    },
+  }), []);
+
+  // Declared before the effects that consume these refs: on the commit that
+  // switches source, the desired video must already be visible to `syncPlayer`.
   useEffect(() => {
+    targetRef.current = { videoId, seekRequest };
     onTimeUpdateRef.current = onTimeUpdate;
-  }, [onTimeUpdate]);
+    onPlayStateChangeRef.current = onPlayStateChange;
+  }, [videoId, seekRequest, onTimeUpdate, onPlayStateChange]);
+
+  /**
+   * Brings the player in line with the current props: a new video id is loaded
+   * (starting where the pending request says), and a request for the video
+   * already loaded is just a seek.
+   */
+  function syncPlayer(): void {
+    const player = playerRef.current;
+    if (!readyRef.current || !player) return;
+    const target = targetRef.current;
+    if (loadedRef.current !== target.videoId) {
+      loadedRef.current = target.videoId;
+      const seconds = target.seekRequest?.seconds ?? 0;
+      if (target.seekRequest?.autoplay === false) player.cueVideoById(target.videoId, seconds);
+      else player.loadVideoById(target.videoId, seconds);
+      return;
+    }
+    if (target.seekRequest) applySeek(player, target.seekRequest);
+  }
 
   useEffect(() => {
     if (!pollEnabled) return;
@@ -96,13 +183,18 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
     return () => window.clearInterval(id);
   }, [pollEnabled]);
 
+  // `syncPlayer` reads the desired video and request from refs, so the props in
+  // the dependency list are what decide when it has work to do.
+  useEffect(() => {
+    syncPlayer();
+  }, [videoId, seekRequest]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let cancelled = false;
     readyRef.current = false;
-    // A seek left over from the previous video must not replay on the new one.
-    pendingSeekRef.current = null;
+    loadedRef.current = null;
 
     // The API replaces whatever element it is handed with an <iframe>. Giving it
     // a detached child instead of the React-owned host keeps React's DOM
@@ -113,8 +205,12 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
     loadIframeApi().then(() => {
       if (cancelled) return;
       const w = window as any;
+      // A source switch that landed while the API was still loading is honoured
+      // too: the player is created for whatever the latest props ask for.
+      const initialVideoId = targetRef.current.videoId;
+      loadedRef.current = initialVideoId;
       playerRef.current = new w.YT.Player(mount, {
-        videoId,
+        videoId: initialVideoId,
         width: '100%',
         height: '100%',
         playerVars: {
@@ -135,7 +231,17 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
                 'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share'
               );
             }
-            if (pendingSeekRef.current) applySeek(playerRef.current, pendingSeekRef.current);
+            onPlayStateChangeRef.current?.(false);
+            syncPlayer();
+          },
+          onStateChange: (event: { data: number }) => {
+            if (cancelled) return;
+            // Buffering is neither: reporting it would make the control bar's
+            // icon flicker on every stall.
+            if (event.data === STATE_PLAYING) onPlayStateChangeRef.current?.(true);
+            else if (event.data === STATE_PAUSED || event.data === STATE_ENDED || event.data === STATE_CUED) {
+              onPlayStateChangeRef.current?.(false);
+            }
           },
         },
       }) as YtPlayer;
@@ -144,6 +250,7 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
     return () => {
       cancelled = true;
       readyRef.current = false;
+      loadedRef.current = null;
       try {
         playerRef.current?.destroy();
       } catch {
@@ -152,13 +259,7 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
       playerRef.current = null;
       mount.remove();
     };
-  }, [videoId]);
-
-  useEffect(() => {
-    pendingSeekRef.current = seekRequest;
-    if (!seekRequest || !readyRef.current) return;
-    applySeek(playerRef.current, seekRequest);
-  }, [seekRequest]);
+  }, []);
 
   return (
     <div
@@ -166,4 +267,6 @@ export default function YoutubePlayer({ videoId, seekRequest, onTimeUpdate }: Pr
       className="w-full aspect-video rounded overflow-hidden bg-black [&_iframe]:w-full [&_iframe]:h-full"
     />
   );
-}
+});
+
+export default YoutubePlayer;

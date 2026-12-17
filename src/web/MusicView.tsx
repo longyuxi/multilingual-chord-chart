@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react'
 import { Song } from './songs';
 import { parseEcbBlocks, EcbBlock, EcbSegment, formatTimestamp } from './ecb-viewer-parser';
 import { transposeChord } from './chord-transposer';
-import YoutubePlayer, { SeekRequest } from './YoutubePlayer';
+import YoutubePlayer, { PlayerHandle, SeekRequest } from './YoutubePlayer';
 
 type Props = {
   song: Song;
@@ -297,15 +297,29 @@ function getLanguageNames(blocks: EcbBlock[]): string[] {
   return [];
 }
 
-function getYoutubeId(blocks: EcbBlock[]): string | null {
+/** Value of a `%%key <video id>` metadata line, or null when it is unset. */
+function getVideoId(blocks: EcbBlock[], key: string): string | null {
   for (const block of blocks) {
     if (block.kind === 'config_table') {
-      const entry = block.entries.find(e => e.key === 'youtube');
+      const entry = block.entries.find(e => e.key === key);
       if (entry && entry.value) return entry.value.trim();
     }
   }
   return null;
 }
+
+/**
+ * The two videos a song may declare (tab-pinyinizer-eun). `%%youtube` is the
+ * song itself and is what every `@M:SS` marker is relative to;
+ * `%%accompaniment` is an optional second video the file author asserts is
+ * synchronized with it, so one marker means the same moment in both.
+ */
+type VideoSource = 'song' | 'accompaniment';
+
+const VIDEO_SOURCE_OPTIONS: { label: string; value: VideoSource }[] = [
+  { label: 'Song', value: 'song' },
+  { label: 'Accompaniment', value: 'accompaniment' },
+];
 
 const WIDTH_OPTIONS: { label: string; className: string }[] = [
   { label: 'Small', className: 'max-w-2xl' },
@@ -335,10 +349,20 @@ export default function MusicView({ song, onBack }: Props) {
   const blocks = useMemo(() => parseEcbBlocks(song.raw), [song.raw]);
   const languages = useMemo(() => getLanguageNames(blocks), [blocks]);
   const configTranspose = useMemo(() => getConfigTranspose(blocks), [blocks]);
-  const youtubeId = useMemo(() => getYoutubeId(blocks), [blocks]);
+  const youtubeId = useMemo(() => getVideoId(blocks, 'youtube'), [blocks]);
+  const accompanimentId = useMemo(() => getVideoId(blocks, 'accompaniment'), [blocks]);
+  // A file only gets the source switch when it declares a second, distinct
+  // video; everything else keeps behaving as a one-video song.
+  const hasAccompaniment = youtubeId !== null && accompanimentId !== null && accompanimentId !== youtubeId;
+
+  const [source, setSource] = useState<VideoSource>('song');
+  const activeVideoId =
+    (source === 'accompaniment' && hasAccompaniment ? accompanimentId : youtubeId) ?? accompanimentId ?? youtubeId;
 
   const [showSource, setShowSource] = useState(false);
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const playerRef = useRef<PlayerHandle | null>(null);
   const playerHostRef = useRef<HTMLDivElement | null>(null);
 
   const seekTo = useCallback((seconds: number) => {
@@ -352,6 +376,36 @@ export default function MusicView({ song, onBack }: Props) {
       host.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, []);
+
+  const togglePlayback = useCallback(() => {
+    const player = playerRef.current;
+    // Before the embed is ready there is nothing to command, and flipping the
+    // icon anyway would show "pause" over a silent, stopped video.
+    if (!player) return;
+    const playing = player.isPlaying();
+    if (playing) player.pause();
+    else player.play();
+    // Follow the command immediately; the embed's own state events correct it
+    // if the browser refused to start playback.
+    setIsPlaying(!playing);
+  }, []);
+
+  /**
+   * Swaps the video behind the player, carrying the playhead across: the file
+   * asserts the two are synchronized, so switching should feel like swapping
+   * the audio, not restarting the song. A paused reader stays paused.
+   */
+  const selectSource = useCallback((next: VideoSource) => {
+    if (next === source) return;
+    const player = playerRef.current;
+    const seconds = player?.getCurrentTime() ?? 0;
+    setSource(next);
+    setSeekRequest(prev => ({
+      seconds,
+      autoplay: player?.isPlaying() ?? false,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, [source]);
   const [enabledLangs, setEnabledLangs] = useState<Set<number>>(
     () => new Set(languages.map((_, i) => i))
   );
@@ -403,7 +457,7 @@ export default function MusicView({ song, onBack }: Props) {
   // Dev-only hotkey: `n` seeks to the next marker and keeps playing, so a whole
   // run can be checked without touching the player (tab-pinyinizer-ilg.9).
   useEffect(() => {
-    if (!SEEK_AID_ENABLED || !youtubeId) return;
+    if (!SEEK_AID_ENABLED || !activeVideoId) return;
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -423,7 +477,7 @@ export default function MusicView({ song, onBack }: Props) {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [playheadMarkers, seekTo, youtubeId]);
+  }, [playheadMarkers, seekTo, activeVideoId]);
 
   function toggleLang(i: number) {
     setEnabledLangs(prev => {
@@ -453,6 +507,44 @@ export default function MusicView({ song, onBack }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+          {/* Playback: transport control plus, when the song declares one, the
+              switch between the song and its synchronized accompaniment. */}
+          {activeVideoId && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={togglePlayback}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                title={isPlaying ? 'Pause' : 'Play'}
+                className="w-8 h-8 flex items-center justify-center rounded-full bg-gray-900 text-white hover:bg-gray-700 transition-colors text-xs leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
+              >
+                <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
+              </button>
+
+              {hasAccompaniment && (
+                <div
+                  role="group"
+                  aria-label="Which video to play"
+                  className="flex items-center gap-0.5 rounded-full bg-gray-100 p-0.5"
+                >
+                  {VIDEO_SOURCE_OPTIONS.map(opt => (
+                    <button
+                      key={opt.value}
+                      onClick={() => selectSource(opt.value)}
+                      aria-pressed={source === opt.value}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                        source === opt.value
+                          ? 'bg-white text-gray-900 shadow-sm'
+                          : 'text-gray-500 hover:text-gray-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Reflow toggle */}
           <button
             onClick={() => setReflow(r => !r)}
@@ -557,18 +649,20 @@ export default function MusicView({ song, onBack }: Props) {
             enabledLangs,
             transpose,
             scale: fontScale,
-            onSeek: youtubeId ? seekTo : null,
+            onSeek: activeVideoId ? seekTo : null,
             activeMarker: SEEK_AID_ENABLED && activeMarkerIdx >= 0 ? playheadMarkers[activeMarkerIdx] : null,
           };
           return (
             <>
               {renderLayout.before.map((block, idx) => renderBlock(block, idx, ctx))}
-              {youtubeId && (
+              {activeVideoId && (
                 <div ref={playerHostRef} className="mb-6 w-4/5 mx-auto scroll-mt-36">
                   <YoutubePlayer
-                    videoId={youtubeId}
+                    ref={playerRef}
+                    videoId={activeVideoId}
                     seekRequest={seekRequest}
                     onTimeUpdate={SEEK_AID_ENABLED ? handleTimeUpdate : undefined}
+                    onPlayStateChange={setIsPlaying}
                   />
                 </div>
               )}
