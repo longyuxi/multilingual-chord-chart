@@ -363,18 +363,12 @@ export default function MusicView({ song, onBack }: Props) {
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const playerRef = useRef<PlayerHandle | null>(null);
-  const playerHostRef = useRef<HTMLDivElement | null>(null);
 
+  // Seeking moves the playhead and nothing else: the reader clicked a line they
+  // are looking at, so scrolling the embed into view would yank them away from
+  // it (tab-pinyinizer-a71).
   const seekTo = useCallback((seconds: number) => {
     setSeekRequest(prev => ({ seconds, nonce: (prev?.nonce ?? 0) + 1 }));
-    // The embed sits above a long chart, so bring it back into view once it has
-    // scrolled off; if it is already on screen, leave the reader where they are.
-    const host = playerHostRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    if (rect.top < 120 || rect.bottom > window.innerHeight) {
-      host.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
   }, []);
 
   const togglePlayback = useCallback(() => {
@@ -656,7 +650,7 @@ export default function MusicView({ song, onBack }: Props) {
             <>
               {renderLayout.before.map((block, idx) => renderBlock(block, idx, ctx))}
               {activeVideoId && (
-                <div ref={playerHostRef} className="mb-6 w-4/5 mx-auto scroll-mt-36">
+                <div className="mb-6 w-4/5 mx-auto">
                   <YoutubePlayer
                     ref={playerRef}
                     videoId={activeVideoId}
